@@ -151,7 +151,7 @@ pub fn pool(s: Series) -> str {
     out.push("</svg><span class=\"tick\">${esc(s.mark(top))}</span>")
     for k in 0..s.marks.len() {
         let (i, name) = s.marks[k]
-        let edge = if i * 10 < n { " first" } else if (n - 1 - i) * 10 < n { " last" } else { "" }
+        let edge = if i * 8 < n { " first" } else if (n - 1 - i) * 8 < n { " last" } else { "" }
         out.push("<span class=\"day k${k % 4}$edge\" style=\"left:${coord(i.to_f64() * 100.0 / std.num.max(n - 1, 1).to_f64())}%\">${esc(name)}</span>")
     }
     out.push("</figure>")

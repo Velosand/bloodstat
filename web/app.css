@@ -236,6 +236,9 @@ legend { font-weight: 700; font-size: 16px; padding: 0; margin-bottom: 8px }
 .chart .day { position: absolute; bottom: -2px; font-size: 13px; color: var(--soft); transform: translateX(-50%); white-space: nowrap }
 .chart .day.first, .pool .day.first { transform: none }
 .chart .day.last, .pool .day.last { transform: translateX(-100%) }
+/* Allow room for the full weekday at the edges of the overview. */
+@container (max-width: 840px) { .pool .day.k1, .pool .day.k3 { display: none } }
+@container (max-width: 410px) { .pool .day.k2 { display: none } }
 /* Every second name goes when there is little room, and then every second of the rest. */
 .pool, .chart { container-type: inline-size }
 @container (max-width: 640px) { .day.k1, .day.k3 { display: none } }
