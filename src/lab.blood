@@ -255,6 +255,9 @@ priv fn draw_trends(p: TrendPeriod, every: str, q: Fields) -> str {
         rows.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { a.0.cmp(b.0) } }
         return bars(rows)
     }
+    if starts.len() == 1 {
+        return bars([(line_name(t, lines), t.values[0], pretty(t.values[0])) for t in lines])
+    }
     let labels = [if every == "hour" || every == "minute" { "${day_name(t)}, ${show_time(t)[11..16]}" } else { day_name(t) } for t in starts]
     let marks: Vec<(u64, str)> = []
     for k in 0..labels.len() { if k == 0 || k + 1 == labels.len() || k == labels.len() / 2 { marks.push((k, labels[k].clone())) } }
@@ -289,6 +292,8 @@ test "saved trends name the breakdown and draw totals without points" {
         assert html.contains("first") && html.contains("second")
         assert draw_trends(TrendPeriod { lines: [a.clone()], ..p.clone() }, "day", q).contains("first")
     }
+    let one = TrendPeriod { starts: [0], lines: [Trend { values: [3.0], ..a.clone() }], ..p.clone() }
+    assert draw_trends(one, "month", Fields {}).contains("<b>3</b>")
     let line = Trend { values: [1.0, 2.0], ..a }
     assert draw_trends(TrendPeriod { lines: [line], ..p }, "day", Fields {}).contains("first")
 }
