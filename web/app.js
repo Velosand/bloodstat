@@ -1,5 +1,6 @@
 // The pages work without this. It adds tooltips to charts, live events, and shortcuts.
 const $ = (s, el = document) => el.querySelector(s), all = (s, el = document) => [...el.querySelectorAll(s)];
+const integer = new Intl.NumberFormat('en');
 const number = new Intl.NumberFormat('en', { maximumSignificantDigits: 6 });
 
 // On a phone the menu is a strip. Show the part with this page.
@@ -21,7 +22,7 @@ for (const el of all('[data-chart]')) {
       const description = [];
       for (const [period, date, value] of [['Current', d.labels[i], d.values[i]], ['Previous', d.beforeLabels[i], d.before[i]]]) {
         const row = document.createElement('div'), count = document.createElement('b');
-        count.textContent = number.format(value) + ' ' + d.unit;
+        count.textContent = integer.format(value) + ' ' + d.unit;
         row.append(period + ' · ' + date, document.createElement('br'), count);
         tip.append(row);
         description.push(period + ', ' + date + ', ' + count.textContent);
@@ -48,7 +49,7 @@ for (const el of all('[data-chart]')) {
     status.setAttribute('role', 'status');
     el.after(status);
     el.addEventListener('focus', () => place(at));
-    el.addEventListener('keydown', e => { if (e.key === 'Escape') off(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && tip.isConnected) off(); });
   }
   el.addEventListener('pointermove', e => { const box = el.getBoundingClientRect(); place(at = Math.max(0, Math.min(n - 1, Math.round((e.clientX - box.left) / box.width * (n - 1))))); });
   el.addEventListener('pointerleave', off);

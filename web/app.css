@@ -234,8 +234,8 @@ legend { font-weight: 700; font-size: 16px; padding: 0; margin-bottom: 8px }
 .chart .rule { stroke: var(--line); vector-effect: non-scaling-stroke }
 .chart .tick { position: absolute; left: 0; top: 0; font-size: 13px; color: var(--soft) }
 .chart .day { position: absolute; bottom: -2px; font-size: 13px; color: var(--soft); transform: translateX(-50%); white-space: nowrap }
-.chart .day.first { transform: none }
-.chart .day.last { transform: translateX(-100%) }
+.chart .day.first, .pool .day.first { transform: none }
+.chart .day.last, .pool .day.last { transform: translateX(-100%) }
 /* Every second name goes when there is little room, and then every second of the rest. */
 .pool, .chart { container-type: inline-size }
 @container (max-width: 640px) { .day.k1, .day.k3 { display: none } }
