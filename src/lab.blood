@@ -317,7 +317,7 @@ priv fn entity_json(text: str) -> str {
 /// Draws a trend, a funnel or retention that somebody kept.
 pub fn draw_insight(i: Insight, q: Fields) -> str {
     match i {
-        .Funnels(all) => if all.len() == 0 { "" } else if all[0].previous.len() > 0 { funnel_comparison(all) } else if all.len() == 1 { "<div class=\"scroll\">${tubes(all[0], [])}</div>" } else {
+        .Funnels(all) => if all.len() == 0 || all[0].previous.len() > 0 { funnel_comparison(all) } else if all.len() == 1 { "<div class=\"scroll\">${tubes(all[0], [])}</div>" } else {
             let rows: Vec<(str, f64, str)> = []
             for f in all { rows.push(((f.part ?? "").clone(), if f.steps[0].people == 0 { 0.0 } else { f.steps[f.steps.len() - 1].people.to_f64() / f.steps[0].people.to_f64() }, percent(f.steps[f.steps.len() - 1].people.to_f64(), f.steps[0].people.to_f64()))) }
             bars(rows)

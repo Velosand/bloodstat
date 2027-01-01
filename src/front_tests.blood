@@ -67,6 +67,8 @@ test "every page shows, and what visitors type stays text" {
         let issue = ask("SELECT properties.$$issue FROM events WHERE event = '$$exception'", 1)?.rows[0][0].show()
         let pages = PAGES_ALL.to_vec()
         for p in ["/error?id=$issue", "/replay?id=s1", "/errors?show=solved", "/sql?q=${encode("SELECT event, properties.$$browser FROM events")}", "/sql?as=bars&q=${encode("SELECT event, count() FROM events GROUP BY 1")}", "/sql?q=${encode(evil)}", "/people?find=${encode(evil)}", "/?f=${encode("$$browser=$evil")}"] { pages.push(p.clone()) }
+        let empty = source_of("{\"kind\":\"FunnelsQuery\",\"series\":[{\"event\":\"absent\"},{\"event\":\"paid\"}],\"compareFilter\":{\"compare\":true},\"breakdownFilter\":{\"breakdown\":\"store\"}}")
+        assert run_insight(empty, 1) is .Ok(saved) && draw_insight(saved, empty).contains("Nobody started in either period")
         let comparison = body_of(http.call(.Get, "/funnels?range=7d&s=%24pageview&s=paid&compare=previous", me))
         assert comparison.contains("Conversion from the first step") && comparison.contains("Previous period") && comparison.contains("A dash means nobody started")
         assert !body_of(http.call(.Get, "/funnels?range=all&s=paid&compare=previous", me)).contains("Previous period")
