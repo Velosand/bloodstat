@@ -159,7 +159,15 @@ priv fn range_of(q: Fields, now: i64, days: i64, every: str, wide: bool) -> Rang
     if !r.yes("explicitDate") {
         if !short { to = at_of(start_of(to, "day")) + DAY_MS - 1 } else if how != "exact" { to = next_start(at_of(start_of(to, every)), every) - 1 }
     }
-    Range { from: zone.utc(from), to: std.num.max(zone.utc(to), zone.utc(from)), zone, now }
+    let first = zone.utc(from)
+    let last = zone.utc(to)
+    // An explicit offset identifies which occurrence of a repeated hour to use.
+    if wide && r.yes("explicitDate") {
+        if read_date(std.bytes.of_str(t.trim())) is .Some((ms, true)) { first = ms }
+        if read_date(std.bytes.of_str(r.text("date_to").trim())) is .Some((ms, true)) { last = ms }
+        if r.text("date_to").len() == 0 { last = now }
+    }
+    Range { from: first, to: std.num.max(last, first), zone, now }
 }
 
 /// A moment in local time, from `-7d`, `-24h`, `dStart`, `-1mStart`, `mEnd`, `yStart`, `2026-12-31` or a full time. It says also how
@@ -443,6 +451,9 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
 /// still starts at midnight when the clocks change. This week, month, quarter and year have a
 /// calendar predecessor of their own, even while the current one is still going on.
 priv fn previous_period(r: Range, dates: Fields) -> Range fails { AskError } {
+    if dates.yes("explicitDate") && read_date(std.bytes.of_str(dates.text("date_from").trim())) is .Some((_, true)) {
+        return Range { from: r.from - (r.to - r.from + 1), to: r.from - 1, ..r.clone() }
+    }
     let from = r.zone.local(r.from)
     let before = from - (r.zone.local(r.to) - from + 1)
     if dates.text("date_to").len() == 0 {
@@ -464,6 +475,15 @@ priv fn trend_period(q: Fields, how: Fields, r: Range, unit: str, f: str, whole:
     let now = r.now
     let from = r.zone.local(r.from)
     let to = r.zone.local(r.to)
+    // The local minimum or maximum can fall inside an explicit range that crosses a clock change.
+    if unit == "minute" || unit == "hour" {
+        for (t, _) in r.zone.steps {
+            if t > r.from && t <= r.to {
+                from = std.num.min(from, r.zone.local(t))
+                to = std.num.max(to, r.zone.local(t - 1))
+            }
+        }
+    }
     let starts: Vec<i64> = []
     let at = at_of(start_of(from, unit))
     while at <= to {
@@ -940,6 +960,10 @@ test "the period before ends just before this one on the local clock" {
         let before = previous_period(next, Fields {})?
         assert before.from == 0 && before.to == next.from - 1
     }
+    let repeated = Range { from: 2 * hour, to: 3 * hour - 1, now: 3 * hour, zone: Zone { steps: [(std.i64.MIN, 0), (2 * hour, -hour)] } }
+    let dates = source_of("{\"explicitDate\":true,\"date_from\":\"1970-01-01T02:00:00Z\"}")
+    let earlier = previous_period(repeated, dates)?
+    assert earlier.from == hour && earlier.to == 2 * hour - 1
     let march = days_from_civil(2024, 3, 1) * DAY_MS
     let partial = Range { from: march, to: march + 4 * DAY_MS - 1, now: march, zone: Zone {} }
     let february = previous_period(partial, Fields.read("{\"date_from\":\"mStart\"}") ?? Fields {})?

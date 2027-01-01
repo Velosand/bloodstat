@@ -50,7 +50,7 @@ Send this to `POST /api/projects/1/query/` to count orders on January 8–14 and
 
 In `results`, the rows for the time you asked for come first. Each row has `compare: true` and a `compare_label` of `"current"` or `"previous"`. Read each row's own `days` alongside its `data`. With a breakdown, match rows by `order` and `breakdown_value`. The top values can differ between periods, and `hasMore` is true if either period had more values. Leave out `compareFilter` or set `compare` to `false` for the usual rows without these fields.
 
-The previous period ends just before the first one starts. It covers the same span on the server's local clock, including both ends. For example, `-7d` through today includes eight dates, so the comparison uses the eight dates before them. With `wStart`, `mStart`, `qStart` or `yStart` and no `date_to`, it uses the whole previous week, month, quarter or year.
+The previous period ends just before the first one starts. It covers the same span on the server's local clock, including both ends. With `explicitDate` and a start timestamp that includes a time zone, the span is measured in elapsed milliseconds. For example, `-7d` through today includes eight dates, so the comparison uses the eight dates before them. With `wStart`, `mStart`, `qStart` or `yStart` and no `date_to`, it uses the whole previous week, month, quarter or year.
 
 ## Addresses
 
