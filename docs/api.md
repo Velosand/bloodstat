@@ -56,7 +56,7 @@ The previous period ends just before the first one starts. It covers the same sp
 
 Set `"compareFilter": {"compare": true, "compare_to": "-4w"}` to move the start back four weeks. The January 8–14 example then compares with December 11–17. The range keeps its length even when the periods overlap. A month back from March 31 starts on the last day of February.
 
-Use a negative whole number with `M` (minutes), `h`, `d`, `w`, `m` (months), `q` or `y`. The start moves on the local calendar. Both ends must exist on the server's clock. The [Trends page](tour.md#trends) turns a chosen start date into an offset in days.
+Use a negative whole number with `M` (minutes), `h`, `d`, `w`, `m` (months), `q` or `y`. The start moves on the local calendar. Both ends must exist on the server's clock. For a day-based relative range ending now, hourly and minute charts include the whole final comparison day. Explicit ranges and rolling hours or minutes keep their original span. The [Trends page](tour.md#trends) turns a chosen start date into an offset in days.
 
 ## Addresses
 

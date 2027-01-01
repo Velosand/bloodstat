@@ -176,8 +176,8 @@ priv fn range_of(q: Fields, now: i64, days: i64, every: str, wide: bool) -> Rang
     }
     if wide && (Fields.read(q.raw("compareFilter")) ?? Fields {}).yes("compare") {
         if first > last { fail wrong("date_from must not be after date_to.") }
-        for date in [t, r.text("date_to")] {
-            if date.len() >= 10 && date.byte(4) == '-' && date.byte(7) == '-' && date.is_char_boundary(10) && calendar_day(date[0..10]) is .None {
+        for date in [t.trim(), r.text("date_to").trim()] {
+            if date.len() >= 10 && read_date(std.bytes.of_str(date)) is .Some(_) && (!date.is_char_boundary(10) || calendar_day(date[0..10]) is .None) {
                 fail wrong("Choose a valid calendar date.")
             }
         }
@@ -458,7 +458,7 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
         let earlier = if is_one_of(["", "null"], compare.raw("compare_to")) {
             previous_period(ranges[0], dates)?
         } else {
-            shifted_period(ranges[0], compare.text("compare_to"))?
+            shifted_period(ranges[0], compare.text("compare_to"), dates, every)?
         }
         ranges.push(earlier)
     }
@@ -469,7 +469,7 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
 
 /// PostHog moves the start, then takes the same span. A month back from March 31 starts
 /// on the last day of February, even if the answer then runs well into March.
-priv fn shifted_period(r: Range, offset: str) -> Range fails { AskError } {
+priv fn shifted_period(r: Range, offset: str, dates: Fields, every: str) -> Range fails { AskError } {
     let bad = "compare_to needs a negative offset such as -14d, -1m or -1y."
     if offset.len() < 3 || !offset.starts_with("-") { fail wrong(bad) }
     for i in 1..offset.len() - 1 {
@@ -478,10 +478,21 @@ priv fn shifted_period(r: Range, offset: str) -> Range fails { AskError } {
     let current = r.zone.local(r.from)
     let (start, _) = time_named(offset, current, r.zone) ?? fail wrong(bad)
     if start >= current || Civil.of(start).year < 1 { fail wrong(bad) }
-    let end = start + (r.zone.local(r.to) - current)
     let first = r.zone.utc(start)
+    if r.zone.local(first) != start { fail wrong("The comparison starts in a gap in the local clock.") }
+    let from = dates.text("date_from").trim()
+    if dates.yes("explicitDate") && read_date(std.bytes.of_str(from)) is .Some((_, true)) {
+        return Range { from: first, to: first + (r.to - r.from), ..r.clone() }
+    }
+    let until = r.zone.local(r.to)
+    // PostHog shows the complete final comparison day for day-based ranges ending now.
+    if (every == "hour" || every == "minute") && !dates.yes("explicitDate") && dates.text("date_to").len() == 0 {
+        let (_, unit) = time_named(if from.len() == 0 { "-7d" } else { from }, current, r.zone) ?? (current, "exact")
+        if unit == "day" { until = floor_div(until, DAY_MS) * DAY_MS + DAY_MS - 1 }
+    }
+    let end = start + (until - current)
     let last = r.zone.utc(end)
-    if last < first || r.zone.local(first) != start || r.zone.local(last) != end {
+    if last < first || r.zone.local(last) != end {
         fail wrong("The comparison crosses a missing or repeated time on the local clock. Choose another offset.")
     }
     Range { from: first, to: last, ..r.clone() }
@@ -1003,6 +1014,12 @@ test "the period before ends just before this one on the local clock" {
     let repeated = Range { from: 2 * hour, to: 3 * hour - 1, now: 3 * hour, zone: Zone { steps: [(std.i64.MIN, 0), (2 * hour, -hour)] } }
     let dates = source_of("{\"explicitDate\":true,\"date_from\":\"1970-01-01T02:00:00Z\"}")
     let earlier = previous_period(repeated, dates)?
+    let overlap = Range { from: hour, to: 2 * hour, ..repeated.clone() }
+    let shifted = shifted_period(overlap, "-1d", dates, "hour")?
+    assert shifted.to - shifted.from == hour
+    let today = Range { from: 0, to: 3 * hour - 1, now: 2 * hour, zone: Zone {} }
+    assert shifted_period(today, "-1w", source_of("{\"date_from\":\"dStart\"}"), "hour")?.to == -6 * DAY_MS - 1
+    assert shifted_period(today, "-1w", source_of("{\"date_from\":\"-2h\"}"), "hour")?.to == -7 * DAY_MS + 3 * hour - 1
     assert earlier.from == hour && earlier.to == 2 * hour - 1
     let march = days_from_civil(2024, 3, 1) * DAY_MS
     let partial = Range { from: march, to: march + 4 * DAY_MS - 1, now: march, zone: Zone {} }
