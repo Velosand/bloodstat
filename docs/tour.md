@@ -10,6 +10,8 @@ Visitors, page views, visits, how long they stay, and where they come from. Clic
 
 The overview compares each figure with the preceding set of chart intervals, including a full interval for the one still in progress. The dates use the server's clock. Choose **Hide comparison** or **Compare with previous period** to switch it off or on. Your choice follows the metric, time range and filters. **All** has no previous period.
 
+The red area is the current period. The dashed line shows the previous period on the same scale. Point at the chart or focus it and use the left and right arrow keys to see both dates and counts. Empty intervals stay at zero. Press Escape to dismiss the tooltip.
+
 A change from zero has no percentage. The share of visits that leave at once changes in percentage points, so a fall from 30% to 20% is a drop of 10 points.
 
 ## Replays

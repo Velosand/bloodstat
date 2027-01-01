@@ -359,8 +359,11 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
         unit = name.clone()
     } }
     let line = Series { unit, open_end: true, values: buckets(s, how, where_now, 0, ask.now) }
-    if has_before { line.before = buckets(s, how, where_before, back, ask.now) }
     name_points(mut line, s)
+    if has_before {
+        line.before = buckets(s, how, where_before, back, ask.now)
+        compare_labels(mut line, s.start(), start, s.step)
+    }
     out.push(pool(line))
 
     // The lists
@@ -472,6 +475,29 @@ priv fn buckets(s: Span, how: str, filter: str, back: i64, now: i64) -> Vec<f64>
         if i >= 0 && i < s.points.to_i64() { out[i.to_u64()] += row[1].num() ?? 0.0 }
     }
     out
+}
+
+/// Keep the two dates of each point, including the year when the ranges cross New Year.
+priv fn compare_labels(mut line: Series, current: i64, previous: i64, step: i64) {
+    let n: u64 = if step < DAY_MS { 16 } else { 10 }
+    for i in 0..line.labels.len() {
+        let offset = i.to_i64() * step
+        line.labels[i] = show_time(current + offset)[0..n].clone()
+        line.before_labels.push(show_time(previous + offset)[0..n].clone())
+    }
+}
+
+test "the overview keeps the date of each point, also at zero" {
+    let line = Series { labels: ["", "", ""], values: [0.0, 3.0, 2.0], before: [1.0, 0.0, 5.0] }
+    let start = days_from_civil(2027, 1, 1) * DAY_MS
+    compare_labels(mut line, start, start - 3 * DAY_MS, DAY_MS)
+    assert line.labels == ["2027-01-01", "2027-01-02", "2027-01-03"]
+    assert line.before_labels == ["2026-12-29", "2026-12-30", "2026-12-31"]
+    let chart = pool(line)
+    assert chart.contains("beforeLabels") && chart.contains("2026-12-30") && chart.contains("dashed")
+    let hours = Series { labels: ["", ""] }
+    compare_labels(mut hours, start, start - 2 * HOUR_MS, HOUR_MS)
+    assert hours.before_labels[1] == "2026-12-31 23:00" && hours.labels[1] == "2027-01-01 01:00"
 }
 
 /// Names the points of a chart, and picks the few that fit below it.
