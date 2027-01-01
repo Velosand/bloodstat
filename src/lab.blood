@@ -59,6 +59,55 @@ priv fn keep_form(query: str, back: str, name: str) -> str {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Trends
+
+priv fn trend_dates(first: str, last: str, earlier: str) -> Result<str, str> {
+    let a = calendar_day(first) ?? return .Err("Choose a valid start date.")
+    let b = calendar_day(last) ?? return .Err("Choose a valid end date.")
+    if b < a { return .Err("The end must be on or after the start.") }
+    if earlier.len() == 0 { return .Ok("") }
+    let c = calendar_day(earlier) ?? return .Err("Choose a valid comparison date.")
+    if c >= a { return .Err("Choose a comparison date before the start.") }
+    .Ok(",\"compare_to\":\"-${(a - c) / DAY_MS}d\"")
+}
+
+priv fn trends_page(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let today = floor_div(local_now(ask.now), DAY_MS) * DAY_MS
+    let event = ask.get("event").trim()
+    if event.len() == 0 { event = "$$pageview" }
+    let first = if ask.query.len() == 0 { show_time(today - 7 * DAY_MS)[0..10].clone() } else { ask.get("from") }
+    let last = if ask.query.len() == 0 { show_time(today - DAY_MS)[0..10].clone() } else { ask.get("to") }
+    let earlier = ask.get("before")
+    let top = "<div class=\"top\"><h1>Trends</h1></div><form class=\"line\"><label>Event or page <input name=\"event\" size=\"14\" list=\"events\" required value=\"${esc(event)}\"></label><label>From <input type=\"date\" name=\"from\" required value=\"${esc(first)}\"></label><label>Through <input type=\"date\" name=\"to\" required value=\"${esc(last)}\"></label><label>Compare from <input type=\"date\" name=\"before\" value=\"${esc(earlier)}\"></label><button>Show</button>${event_choices(ask.now)}</form><p class=\"soft\">Leave Compare from blank for the previous period. Both periods cover the same number of days.</p>"
+    let offset = match trend_dates(first, last, earlier) {
+        .Ok(x) => x.clone()
+        .Err(why) => return page("Trends", "/trends", "$top<p class=\"wrong\">${esc(why)}</p>")
+    }
+    let q = "{\"kind\":\"TrendsQuery\",\"series\":[${step_json(event)}],\"interval\":\"day\",\"dateRange\":{\"date_from\":\"$first\",\"date_to\":\"$last\"},\"compareFilter\":{\"compare\":true$offset}}"
+    let back = "/trends?event=${encode(event)}&from=$first&to=$last&before=$earlier"
+    match run_insight(source_of(q), ask.now) {
+        .Ok(.Trends { periods, .. }) => {
+            let out = "$top<div class=\"lists\">"
+            for k in 0..periods.len() {
+                let p = periods[k]
+                out.push("<section><header><h2>${if k == 0 { "Current" } else { "Previous" }}</h2><span class=\"soft\">${show_time(p.from)[0..10]} to ${show_time(p.to)[0..10]}</span></header><div class=\"big\">${pretty(p.lines[0].total)}</div>${if p.starts.len() > 1 { draw_trends(p, "day", source_of(q)) } else { "" }}</section>")
+            }
+            out.push("</div><div style=\"margin-top:32px\">${keep_form(q, back, step_title(event))}</div>")
+            page("Trends", "/trends", out)
+        }
+        .Err(why) => page("Trends", "/trends", "$top<p class=\"wrong\">${esc(why)}</p>")
+        _ => wrong_input("Expected a trend.")
+    }
+}
+
+test "calendar dates for a comparison" {
+    assert trend_dates("2024-03-01", "2024-03-01", "2024-02-28") is .Ok(s) && s.contains("-2d")
+    assert trend_dates("2023-02-29", "2023-03-01", "") is .Err(_)
+    assert trend_dates("2024-03-01", "2024-02-29", "") is .Err(_)
+    assert trend_dates("2024-03-01", "2024-03-02", "2024-03-01") is .Err(_)
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Funnels
 
 /// A row of tubes. Each holds as much as there is left of the people who began.

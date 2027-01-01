@@ -133,6 +133,13 @@ const COUNTS_PEOPLE: str = "I count people here, and not groups."
 /// The time of a question: from and to in milliseconds, and the time zone.
 priv struct Range { from: i64, to: i64, zone: Zone, now: i64 }
 
+/// A date from a calendar input must round trip. February 31 is not a day in March.
+priv fn calendar_day(text: str) -> Option<i64> {
+    if text.len() != 10 { return .None }
+    let .Some((t, false)) = read_date(std.bytes.of_str(text)) else { return .None }
+    if Civil.of(t).year < 1 || show_time(t)[0..10] != text { .None } else { .Some(t) }
+}
+
 /// The time as PostHog reads it. A question by day, week or month goes on until the end of its last day.
 /// `wide`: a time in the middle of a day, or of an hour if it goes by the hour, stands for all of it. Trends begin like that,
 /// unless `explicitDate` says that they shouldn't. That also makes `-3d` exact for them, and not for a funnel.
@@ -166,6 +173,14 @@ priv fn range_of(q: Fields, now: i64, days: i64, every: str, wide: bool) -> Rang
         if read_date(std.bytes.of_str(t.trim())) is .Some((ms, true)) { first = ms }
         if read_date(std.bytes.of_str(r.text("date_to").trim())) is .Some((ms, true)) { last = ms }
         if r.text("date_to").len() == 0 { last = now }
+    }
+    if wide && (Fields.read(q.raw("compareFilter")) ?? Fields {}).yes("compare") {
+        if first > last { fail wrong("date_from must not be after date_to.") }
+        for date in [t, r.text("date_to")] {
+            if date.len() >= 10 && date.byte(4) == '-' && date.byte(7) == '-' && date.is_char_boundary(10) && calendar_day(date[0..10]) is .None {
+                fail wrong("Choose a valid calendar date.")
+            }
+        }
     }
     Range { from: first, to: std.num.max(last, first), zone, now }
 }
@@ -429,7 +444,6 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
     turn_down(q, [("aggregation_group_type_index", COUNTS_PEOPLE), ("conversionGoal", "I can't compare with a conversion goal.")])?
     let compare = part_of_it(q, "compareFilter")?
     if !is_a(compare, "compare", "yes or no") { fail wrong("compare has to be true or false.") }
-    if compare.yes("compare") && !is_one_of(["", "null"], compare.raw("compare_to")) { fail wrong("I can only compare with the time just before. Leave out compare_to.") }
     let how = part_of_it(q, "trendsFilter")?
     let show = how.text("display")
     if !is_one_of(WHOLE, show) && !is_one_of(POINTS, show) { fail wrong("I can't make a $show.") }
@@ -438,13 +452,39 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
     let every = if q.text("interval").len() > 0 && !whole { q.text("interval") } else { "day" }
     let (unit, f): (str, str) = match every { "minute" => ("minute", "toStartOfMinute"), "hour" => ("hour", "toStartOfHour"), "day" => ("day", "toStartOfDay"), "week" => ("week from sunday", "toStartOfWeek"), "month" => ("month", "toStartOfMonth"), _ => fail wrong("I don't know the interval $every.") }
     let r = range_of(q, now, 7, every, true)?
-    let periods: Vec<TrendPeriod> = []
-    periods.push(trend_period(q, how, r, unit, f, whole)?)
+    let ranges: Vec<Range> = [r]
     if compare.yes("compare") {
         let dates = Fields.read(q.raw("dateRange")) ?? Fields {}
-        periods.push(trend_period(q, how, previous_period(r, dates)?, unit, f, whole)?)
+        let earlier = if is_one_of(["", "null"], compare.raw("compare_to")) {
+            previous_period(ranges[0], dates)?
+        } else {
+            shifted_period(ranges[0], compare.text("compare_to"))?
+        }
+        ranges.push(earlier)
     }
+    let periods: Vec<TrendPeriod> = []
+    for period in ranges { periods.push(trend_period(q, how, period, unit, f, whole)?) }
     .Trends { every, periods }
+}
+
+/// PostHog moves the start, then takes the same span. A month back from March 31 starts
+/// on the last day of February, even if the answer then runs well into March.
+priv fn shifted_period(r: Range, offset: str) -> Range fails { AskError } {
+    let bad = "compare_to needs a negative offset such as -14d, -1m or -1y."
+    if offset.len() < 3 || !offset.starts_with("-") { fail wrong(bad) }
+    for i in 1..offset.len() - 1 {
+        if offset.byte(i) < '0' || offset.byte(i) > '9' { fail wrong(bad) }
+    }
+    let current = r.zone.local(r.from)
+    let (start, _) = time_named(offset, current, r.zone) ?? fail wrong(bad)
+    if start >= current || Civil.of(start).year < 1 { fail wrong(bad) }
+    let end = start + (r.zone.local(r.to) - current)
+    let first = r.zone.utc(start)
+    let last = r.zone.utc(end)
+    if last < first || r.zone.local(first) != start || r.zone.local(last) != end {
+        fail wrong("The comparison crosses a missing or repeated time on the local clock. Choose another offset.")
+    }
+    Range { from: first, to: last, ..r.clone() }
 }
 
 /// Count both ends of a range, down to the millisecond. Subtract on the local clock so that a day
