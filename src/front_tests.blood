@@ -171,6 +171,28 @@ priv fn sum(xs: [f64]) -> f64 {
     s
 }
 
+test "overview keeps previous visit statistics without current visits" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.tasks.PoolTasks, People.Memory, Store.Disk("/d", false), Desk.Disk("/d"), Replays.Disk("/d"), Heat.Disk("/d"), Maps.Disk("/d"), Crowd.Here, Front } {
+        let now = days_from_civil(2026, 12, 31) * DAY_MS
+        let first = now - 61 * DAY_MS
+        let start = now - 30 * DAY_MS
+        for t in [first - 1, first, first + 60000, start - 1, start, now, now + 1] {
+            let session = if t < first + DAY_MS { "one" } else { "two" }
+            let name = if t >= start { "later" } else { "$$pageview" }
+            let _ = Store.add("{\"event\":\"$name\",\"api_key\":\"phc_a\",\"distinct_id\":\"b$t\",\"timestamp\":$t,\"properties\":{\"$$session_id\":\"$session\"}}", Arrival { now, tokens: ["phc_a"] }, false)?
+        }
+        let query = Ask { post: false, path: "/", query: "range=30d&metric=views&f=event%3D%24pageview", now, home: "" }
+        let html = body_of(overview(query))
+        assert html.contains("Previous 30 s") && html.contains("Previous 50%") && html.contains("Previous 3")
+        assert html.contains("-3 (-100%)")
+        assert body_of(overview(Ask { query: "f=event%3Dabsent", ..query.clone() })).contains("No previous visits")
+        let s = span_of(query)
+        let before = buckets(s, "count()", "timestamp >= '${iso(first)}' AND timestamp < '${iso(start)}'", 31 * DAY_MS, now)
+        assert before[0] == 2.0 && before[30] == 1.0 && sum(before) == 3.0
+        assert body_of(overview(Ask { query: "f=event%3Dlater", ..query })).contains("+2</i>")
+    }
+}
+
 test "charts count everybody once and leave nothing out" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.tasks.PoolTasks, People.Memory, Store.Disk("/d", false), Desk.Disk("/d") } {
         let now = days_from_civil(2026, 12, 31) * DAY_MS + 9 * 3_600_000

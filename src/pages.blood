@@ -326,7 +326,7 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
         out.push("<div class=\"line\" style=\"margin-bottom:20px\"><a class=\"button quiet\" href=\"$target\">${if off { "Compare with previous period" } else { "Hide comparison" }}</a>")
         if has_before {
             let n: u64 = if s.step < DAY_MS { 16 } else { 10 }
-            out.push("<span>Current <b>${show_time(s.start())[0..n]} to now</b></span><span class=\"soft\">Previous <b>${show_time(start)[0..n]} to ${show_time(s.start() - 1)[0..n]}</b></span>")
+            out.push("<span>Current <b>${show_time(s.zone.local(s.from))[0..n]} to now</b></span><span class=\"soft\">Previous <b>${show_time(s.zone.local(s.zone.utc(start)))[0..n]} to ${show_time(s.zone.local(s.from - 1))[0..n]}</b></span>")
         }
         out.push("</div>")
     }
@@ -344,12 +344,12 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
             duration = change(v.average(), v_before.average(), "duration")
             bounce = change(v.bounce() * 100.0, v_before.bounce() * 100.0, "rate")
         } else {
-            duration = if v_before.visits == 0 { "<span>No previous visits</span>" } else { "<span>No current visits</span>" }
-            bounce = duration.clone()
+            duration = if v_before.visits == 0 { "<span>No previous visits</span>" } else { "<span>Previous ${length(v_before.average())}</span>" }
+            bounce = if v_before.visits == 0 { "<span>No previous visits</span>" } else { "<span>Previous ${one_decimal(v_before.bounce() * 100.0)}%</span>" }
         }
     }
-    out.push("<div class=\"figure\"><b>${length(v.average())}</b><span>per visit</span>$duration</div>")
-    out.push("<div class=\"figure\"><b>${one_decimal(v.bounce() * 100.0)}%</b><span>left at once</span>$bounce</div></div>")
+    out.push("<div class=\"figure\"><b>${if v.visits == 0 { "–" } else { length(v.average()) }}</b><span>per visit</span>$duration</div>")
+    out.push("<div class=\"figure\"><b>${if v.visits == 0 { "–" } else { "${one_decimal(v.bounce() * 100.0)}%" }}</b><span>left at once</span>$bounce</div></div>")
 
     // The pool
     let how = ""
@@ -438,13 +438,18 @@ priv fn change(now: f64, before: f64, kind: str) -> str {
     let sign = if diff > 0.0 { "+" } else if diff < 0.0 { "-" } else { "" }
     let was = match kind { "duration" => length(before), "rate" => "${one_decimal(before)}%", _ => pretty(before) }
     let amount = match kind { "duration" => if diff.abs() < 0.5 { "&lt;1 s" } else { length(diff.abs()) }, "rate" => "${if diff.abs() < 0.05 { "&lt;0.1" } else { one_decimal(diff.abs()) }} percentage points", _ => pretty(diff.abs()) }
-    let relative = if kind == "rate" || before == 0.0 || diff == 0.0 { "" } else { " ($sign${one_decimal(diff.abs() * 100.0 / before)}%)" }
+    let relative = ""
+    if kind != "rate" && before > 0.0 && diff != 0.0 {
+        let percent = diff.abs() * 100.0 / before
+        relative = " ($sign${if percent < 0.05 { "&lt;0.1" } else { one_decimal(percent) }}%)"
+    }
     let color = if diff == 0.0 { "" } else if (diff > 0.0) == (kind != "rate") { "up" } else { "down" }
     let delta = if diff == 0.0 { "No change" } else { "$sign$amount$relative" }
     "<span>Previous $was</span><span><i class=\"$color\" style=\"margin:0\">$delta</i></span>"
 }
 
 test "overview changes include zeroes and distinguish rates from counts" {
+    assert change(10001.0, 10000.0, "count").contains("&lt;0.1%")
     assert change(12.0, 8.0, "count").contains("+4 (+50%)")
     assert change(0.0, 8.0, "count").contains("-8 (-100%)")
     assert !change(8.0, 0.0, "count").contains("%")
