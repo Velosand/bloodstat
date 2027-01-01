@@ -65,7 +65,7 @@ test "every page shows, and what visitors type stays text" {
         })?
         let me = signed_in(s.key)
         let on = body_of(http.call(.Get, "/?range=7d", me))
-        assert on.contains("Hide comparison") && on.contains("Previous 0") && on.contains("class=\"before\"")
+        assert on.contains("Hide comparison") && on.contains("Previous 0") && on.contains("dashed previous period") && on.contains("class=\"before\"")
         let off = body_of(http.call(.Get, "/?range=7d&metric=views&compare=off&f=event%3Dpaid", me))
         assert off.contains("Compare with previous period") && !off.contains("class=\"before\"")
         assert off.contains("metric=views&f=event%3Dpaid&compare=off") && off.contains("metric=visitors&range=7d&f=event%3Dpaid&compare=off")
