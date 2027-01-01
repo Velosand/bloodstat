@@ -133,6 +133,35 @@ priv fn tubes(f: Funnel, stopped: Vec<str>) -> str {
     out
 }
 
+priv fn conversion_cell(steps: Vec<Step>, k: u64) -> str {
+    let rate = if conversion(steps, k) is .Some(x) { "${one_decimal(x)}%" } else { "–" }
+    "<td class=\"n\">${with_commas(steps[k].people)} · <b>$rate</b></td>"
+}
+
+/// Show the number and the share of entrants side by side for each period.
+priv fn funnel_comparison(all: Vec<Funnel>) -> str {
+    if all.len() == 0 { return "<p class=\"soft\">Nobody started in either period.</p>" }
+    let out = "<div class=\"stack\"><div><h2>Conversion from the first step</h2><p>Current <b>${all[0].dates}</b><br>Previous <b>${all[0].previous_dates}</b></p><p class=\"soft\">Change in percentage points. A dash means nobody started.</p></div>"
+    for f in all {
+        out.push("<div class=\"scroll\"><table class=\"table\">")
+        if f.part is .Some(part) { out.push("<caption>${if part.len() == 0 { "(none)" } else { esc(part) }}</caption>") }
+        out.push("<thead><tr><th>Step</th><th class=\"n\">Current</th><th class=\"n\">Previous</th><th class=\"n\">Change</th></tr></thead><tbody>")
+        for k in 0..f.steps.len() {
+            out.push("<tr><th scope=\"row\">${esc(step_title(f.steps[k].name))}</th>")
+            out.push(conversion_cell(f.steps, k))
+            out.push(conversion_cell(f.previous, k))
+            let delta = if change_points(f, k) is .Some(x) {
+                let sign = if x > 0.0 { "+" } else if x < 0.0 { "-" } else { "" }
+                "$sign${if x != 0.0 && x.abs() < 0.05 { "&lt;0.1" } else { one_decimal(x.abs()) }} pp"
+            } else { "–" }
+            out.push("<td class=\"n\">$delta</td></tr>")
+        }
+        out.push("</tbody></table></div>")
+    }
+    out.push("</div>")
+    out
+}
+
 /// What people usually do on this site: a page view, and the app's own events by how many people do them.
 priv fn usual_steps(now: i64) -> Vec<str> needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let a = table("SELECT event, uniq(person_id) AS n FROM events WHERE timestamp > now() - INTERVAL 30 DAY AND (event = '$$pageview' OR event NOT LIKE '$$%') GROUP BY event ORDER BY n DESC, event LIMIT 3", now)
@@ -153,7 +182,9 @@ pub fn funnels_page(ask: Ask) -> http.Response needs { Store, People, Desk, std.
     let within = WINDOWS[WINDOWS.find_index({ w => w.0 == asked }) ?? 4]
     let by = ask.get("by")
     if !SPLITS.any({ x => x.0 == by }) { by = "" }
+    let compare = ask.get("compare") == "previous" && s.name != "all"
     let rest = "&within=${within.0}&by=${encode(by)}"
+    if compare { rest.push("&compare=previous") }
     for x in steps { rest.push("&s=${encode(x)}") }
 
     let fields = ""
@@ -162,11 +193,14 @@ pub fn funnels_page(ask: Ask) -> http.Response needs { Store, People, Desk, std.
     for (id, name, _, _) in WINDOWS { windows.push("<option value=\"$id\"${if id == within.0 { " selected" } else { "" }}>$name</option>") }
     let splits = ""
     for (id, name) in SPLITS { splits.push("<option value=\"${esc(id)}\"${if id == by { " selected" } else { "" }}>$name</option>") }
-    let form = "<form class=\"ask\"><input type=\"hidden\" name=\"range\" value=\"${s.name}\"><ol>$fields</ol><div class=\"line\"><label>All within <select name=\"within\">$windows</select></label><label>Split by <select name=\"by\">$splits</select></label><button>Show</button></div>${event_choices(ask.now)}</form>"
+    let choice = if s.name == "all" { "" } else { "<label>Compare <select name=\"compare\"><option value=\"\">Off</option><option value=\"previous\"${if compare { " selected" } else { "" }}>Previous period</option></select></label>" }
+    let form = "<form class=\"ask\"><input type=\"hidden\" name=\"range\" value=\"${s.name}\"><ol>$fields</ol><div class=\"line\"><label>All within <select name=\"within\">$windows</select></label><label>Split by <select name=\"by\">$splits</select></label>$choice<button>Show</button></div>${event_choices(ask.now)}</form>"
     let top = "<div class=\"top\"><h1>Funnels</h1>${range_tabs("/funnels", s.name, rest)}</div>"
     if steps.len() == 0 { return page("Funnels", "/funnels", "$top<div class=\"stack\"><p>Which steps do people take? Choose the first one, and then what should come after it.</p>$form</div>") }
 
-    let q = "{\"kind\":\"FunnelsQuery\",\"series\":[${std.text.join([step_json(x) for x in steps], ",")}],\"dateRange\":{\"date_from\":\"${since(s.name)}\"},\"funnelsFilter\":{\"funnelWindowInterval\":${within.3},\"funnelWindowIntervalUnit\":\"${within.2}\"}}"
+    let interval = if compare && s.name == "24h" { ",\"interval\":\"hour\"" } else { "" }
+    let comparison = if compare { ",\"compareFilter\":{\"compare\":true}" } else { "" }
+    let q = "{\"kind\":\"FunnelsQuery\",\"series\":[${std.text.join([step_json(x) for x in steps], ",")}],\"dateRange\":{\"date_from\":\"${since(s.name)}\"},\"funnelsFilter\":{\"funnelWindowInterval\":${within.3},\"funnelWindowIntervalUnit\":\"${within.2}\"}$interval$comparison}"
     let made = match run_insight(source_of(q), ask.now) { .Ok(.Funnels(all)) => all, .Ok(_) => [], .Err(why) => return page("Funnels", "/funnels", "$top<div class=\"stack\"><p class=\"wrong\">${esc(why)}</p>$form</div>") }
     if made.len() == 0 || made[0].steps.len() == 0 { return page("Funnels", "/funnels", "$top$form") }
     // Who did a step, and not the next one.
@@ -179,11 +213,20 @@ pub fn funnels_page(ask: Ask) -> http.Response needs { Store, People, Desk, std.
     let f = made[0]
     let last = f.steps[f.steps.len() - 1].people
     let sum = if f.steps[0].people == 0 { "<p class=\"soft\">Nobody did the first step in this period</p>" } else if f.steps.len() == 1 { "<p class=\"say\"><b>${pretty(f.steps[0].people.to_f64())}</b> people did this. Add a step to see who goes on.</p>" } else { "<p class=\"say\"><b>${percent(last.to_f64(), f.steps[0].people.to_f64())}</b> of ${pretty(f.steps[0].people.to_f64())} people got to the end</p>" }
-    let parts = ""
-    if by.len() > 0 && steps.len() > 1 {
+    let parts = if compare { funnel_comparison(made) } else { "" }
+    let save = q.clone()
+    if by.len() > 0 && (steps.len() > 1 || compare) {
         let split = Fields.read(q) ?? Fields {}
         split.set("breakdownFilter", "{\"breakdown\":${js(by)},\"breakdown_type\":\"event\",\"breakdown_limit\":25}")
-        if run_insight(split, ask.now) is .Ok(.Funnels(all)) {
+        let result = run_insight(split, ask.now)
+        if compare {
+            if result is .Ok(.Funnels(all)) {
+                parts.push(funnel_comparison(all))
+                save = split.json()
+            } else if result is .Err(why) {
+                return page("Funnels", "/funnels", "$top<div class=\"stack\"><p class=\"wrong\">${esc(why)}</p>$form</div>")
+            }
+        } else if result is .Ok(.Funnels(all)) {
             parts = "<div class=\"scroll\"><table class=\"table\"><thead><tr><th>${esc(key_name(by))}</th>"
             for x in steps { parts.push("<th class=\"n\">${esc(step_title(x))}</th>") }
             parts.push("<th class=\"n\">To the end</th></tr></thead><tbody>")
@@ -196,7 +239,7 @@ pub fn funnels_page(ask: Ask) -> http.Response needs { Store, People, Desk, std.
         }
     }
     let name = "From ${step_title(steps[0]).ascii_lower_str()} to ${step_title(steps[steps.len() - 1]).ascii_lower_str()}"
-    page("Funnels", "/funnels", "$top<div class=\"pair wide\"><div class=\"stack\">$sum<div class=\"scroll\">${tubes(f, stopped)}</div>$parts</div><div class=\"stack\">$form${keep_form(q, "/funnels?range=${s.name}$rest", name)}</div></div>")
+    page("Funnels", "/funnels", "$top<div class=\"pair wide\"><div class=\"stack\">$sum<div class=\"scroll\">${tubes(f, stopped)}</div>$parts</div><div class=\"stack\">$form${keep_form(save, "/funnels?range=${s.name}$rest", name)}</div></div>")
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -274,7 +317,7 @@ priv fn entity_json(text: str) -> str {
 /// Draws a trend, a funnel or retention that somebody kept.
 pub fn draw_insight(i: Insight, q: Fields) -> str {
     match i {
-        .Funnels(all) => if all.len() == 0 { "" } else if all.len() == 1 { "<div class=\"scroll\">${tubes(all[0], [])}</div>" } else {
+        .Funnels(all) => if all.len() == 0 { "" } else if all[0].previous.len() > 0 { funnel_comparison(all) } else if all.len() == 1 { "<div class=\"scroll\">${tubes(all[0], [])}</div>" } else {
             let rows: Vec<(str, f64, str)> = []
             for f in all { rows.push(((f.part ?? "").clone(), if f.steps[0].people == 0 { 0.0 } else { f.steps[f.steps.len() - 1].people.to_f64() / f.steps[0].people.to_f64() }, percent(f.steps[f.steps.len() - 1].people.to_f64(), f.steps[0].people.to_f64()))) }
             bars(rows)

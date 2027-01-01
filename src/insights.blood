@@ -29,7 +29,14 @@ pub struct Step {
     pub middle: Option<f64> = .None
 }
 
-pub struct Funnel { pub part: Option<str> = .None, pub steps: Vec<Step> = [] }
+pub struct Funnel {
+    pub part: Option<str> = .None
+    pub steps: Vec<Step> = []
+    /// A comparison has the same steps in both periods, even if nobody started.
+    pub previous: Vec<Step> = []
+    pub dates: str = ""
+    pub previous_dates: str = ""
+}
 
 /// People who came in one period, and how many of them came back in each one after it.
 pub struct Kept { pub start: i64, pub people: Vec<u64> = [] }
@@ -169,12 +176,12 @@ priv fn range_of(q: Fields, now: i64, days: i64, every: str, wide: bool) -> Rang
     let first = zone.utc(from)
     let last = zone.utc(to)
     // An explicit offset identifies which occurrence of a repeated hour to use.
-    if wide && r.yes("explicitDate") {
+    if (wide || q.text("kind") == "FunnelsQuery") && r.yes("explicitDate") {
         if read_date(std.bytes.of_str(t.trim())) is .Some((ms, true)) { first = ms }
         if read_date(std.bytes.of_str(r.text("date_to").trim())) is .Some((ms, true)) { last = ms }
         if r.text("date_to").len() == 0 { last = now }
     }
-    if wide && (Fields.read(q.raw("compareFilter")) ?? Fields {}).yes("compare") {
+    if (wide || q.text("kind") == "FunnelsQuery") && (Fields.read(q.raw("compareFilter")) ?? Fields {}).yes("compare") {
         if first > last { fail wrong("date_from must not be after date_to.") }
         for date in [t.trim(), r.text("date_to").trim()] {
             if date.len() >= 10 && read_date(std.bytes.of_str(date)) is .Some(_) && (!date.is_char_boundary(10) || calendar_day(date[0..10]) is .None) {
@@ -235,7 +242,8 @@ priv fn time_sql(r: Range) -> str { "timestamp >= '${iso(r.from)}' AND timestamp
 
 /// The time of a question as a condition, for a list of who is in its answer.
 pub fn asked_time(q: Fields, now: i64) -> str needs { Store, std.sys.Clock } {
-    let r: Result<Range, AskError> = try range_of(q, now, 7, "day", false)
+    let every = if q.text("kind") == "FunnelsQuery" && q.text("interval").len() > 0 { q.text("interval") } else { "day" }
+    let r: Result<Range, AskError> = try range_of(q, now, 7, every, false)
     match r { .Ok(x) => time_sql(x), .Err(_) => "1 = 1" }
 }
 
@@ -734,14 +742,72 @@ priv fn Flow.order(a: Flow, b: Flow) -> Ordering {
 priv fn funnels(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { AskError } {
     let _ = part_of_it(q, "FunnelsQuery")?
     turn_down(q, [("aggregation_group_type_index", COUNTS_PEOPLE)])?
-    turn_down(Fields.read(q.raw("compareFilter")) ?? Fields {}, [("compare", "I can't compare with the time before. Ask for that with a question of its own.")])?
+    let compare = part_of_it(q, "compareFilter")?
+    if !is_a(compare, "compare", "yes or no") { fail wrong("compare has to be true or false.") }
     let how = part_of_it(q, "funnelsFilter")?
     turn_down(how, [("exclusions", "I can't leave out people who did something in between."), ("funnelAggregateByHogQL", "I count people in a funnel, and nothing else."), ("customAggregationTarget", "I count people in a funnel, and nothing else.")])?
     if !is_one_of(["", "steps", "flow"], how.text("funnelVizType")) { fail wrong("I can show the steps of a funnel, and not ${how.text("funnelVizType").replace("_", " ")}.") }
     if !is_one_of(["", "ordered"], how.text("funnelOrderType")) { fail wrong("I count steps in their order, with anything in between, and not ${how.text("funnelOrderType")}.") }
     let touch = how.text("breakdownAttributionType")
     if !is_one_of(["", "first_touch", "last_touch"], touch) && is_split(q) { fail wrong("Somebody can count for the first value or the last one, and not for ${touch.replace("_", " ")}.") }
-    let r = range_of(q, now, 7, if q.text("interval").len() > 0 { q.text("interval") } else { "day" }, false)?
+    let every = if q.text("interval").len() > 0 { q.text("interval") } else { "day" }
+    let r = range_of(q, now, 7, every, false)?
+    if !compare.yes("compare") { return .Funnels(funnel_period(q, how, r, false)?) }
+    let dates = Fields.read(q.raw("dateRange")) ?? Fields {}
+    if dates.text("date_from") == "all" { fail wrong("Choose a shorter range than all time to compare funnels.") }
+    if how.text("funnelVizType") == "flow" { fail wrong("I can compare the steps of an ordered funnel, not a flow.") }
+    let before = if is_one_of(["", "null"], compare.raw("compare_to")) { previous_period(r, dates)? } else { shifted_period(r, compare.text("compare_to"), dates, every)? }
+    let current = funnel_period(q, how, r, true)?
+    let previous = funnel_period(q, how, before, true)?
+    // Match by value, not rank. Include values that only appeared in the previous period.
+    let all: Vec<Funnel> = []
+    let index: Map<str, u64> = Map.new()
+    for f in current {
+        if f.part.is_some() && f.steps[0].people == 0 { continue }
+        index.insert((f.part ?? "").clone(), all.len())
+        all.push(Funnel { previous: empty_steps(f.steps), ..f.clone() })
+    }
+    for f in previous {
+        if f.part.is_some() && f.steps[0].people == 0 { continue }
+        if index.get_cloned(f.part ?? "") is .Some(i) {
+            all[i].previous = f.steps.clone()
+        } else {
+            all.push(Funnel { steps: empty_steps(f.steps), previous: f.steps.clone(), part: f.part.clone() })
+        }
+    }
+    let current_dates = funnel_dates(r)
+    let previous_dates = funnel_dates(before)
+    for f in mut all {
+        f.dates = current_dates.clone()
+        f.previous_dates = previous_dates.clone()
+    }
+    .Funnels(all)
+}
+
+priv fn funnel_dates(r: Range) -> str {
+    let a = show_time(r.zone.local(r.from))
+    let b = show_time(r.zone.local(r.to))
+    if a[11..] == "00:00:00" && b[11..] == "23:59:59" { "${a[0..10]} to ${b[0..10]}" } else { "$a to $b" }
+}
+
+priv fn empty_steps(steps: Vec<Step>) -> Vec<Step> {
+    [Step { people: 0, average: .None, middle: .None, ..s.clone() } for s in steps]
+}
+
+/// Conversion from the first step, as a percentage. No entrants means no rate.
+priv fn conversion(steps: Vec<Step>, k: u64) -> Option<f64> {
+    if steps[0].people == 0 { .None } else { .Some(100.0 * steps[k].people.to_f64() / steps[0].people.to_f64()) }
+}
+
+priv fn change_points(f: Funnel, k: u64) -> Option<f64> {
+    let current = conversion(f.steps, k) ?? return .None
+    let previous = conversion(f.previous, k) ?? return .None
+    .Some(current - previous)
+}
+
+priv fn funnel_period(q: Fields, how: Fields, r: Range, comparing: bool) -> Vec<Funnel> needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { AskError } {
+    let now = r.now
+    let touch = how.text("breakdownAttributionType")
     let n = how.num("funnelWindowInterval") ?? 14.0
     let window = n * (unit_seconds(how.text("funnelWindowIntervalUnit")) ?? fail wrong("I don't know the unit ${how.text("funnelWindowIntervalUnit")}."))
     let steps = series_of(q)?
@@ -775,6 +841,8 @@ priv fn funnels(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std
     if parts.len() == 0 { parts.push(Flow.new("", steps.len())) }
     parts.sort_by { a, b => a.order(b) }
     if parts.len() > most {
+        // Other would mean a different set of people in each period.
+        if comparing { fail wrong("Too many breakdown values to compare. Increase breakdown_limit or choose another property.") }
         let rest = Flow.new(OTHER, steps.len())
         for i in most..parts.len() { for k in 0..steps.len() {
             rest.people[k] += parts[i].people[k]
@@ -799,7 +867,7 @@ priv fn funnels(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std
         }
         out.push(f)
     }
-    .Funnels(out)
+    out
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -969,16 +1037,28 @@ pub fn insight_results(i: Insight, q: Fields, now: i64) -> str needs { std.sys.C
             }
         }
         .Funnels(all) => {
+            let split = is_split(q)
+            let comparing = all.len() > 0 && all[0].previous.len() > 0
             let parts: Vec<str> = []
-            for f in all {
-                let steps: Vec<str> = []
-                for k in 0..f.steps.len() {
-                    let s = f.steps[k]
-                    steps.push("{\"action_id\":${js(s.event)},\"name\":${js(s.event)},\"custom_name\":${or_null(s.custom)},\"order\":$k,\"people\":[],\"count\":${s.people},\"type\":\"events\",\"average_conversion_time\":${if s.average is .Some(x) { show_num(x) } else { "null" }},\"median_conversion_time\":${if s.middle is .Some(x) { show_num(x) } else { "null" }},\"converted_people_url\":null,\"dropped_people_url\":null${if f.part is .Some(p) { ",\"breakdown\":[${js(p)}],\"breakdown_value\":[${js(p)}]" } else { "" }}}")
+            for earlier in [false, true] {
+                if earlier && !comparing { break }
+                for f in all {
+                    let rows = if earlier { f.previous } else { f.steps }
+                    let steps: Vec<str> = []
+                    for k in 0..rows.len() {
+                        let s = rows[k]
+                        let extra = ""
+                        if comparing {
+                            extra = ",\"compare_label\":\"${if earlier { "previous" } else { "current" }}\",\"conversion_rate\":${if conversion(rows, k) is .Some(x) { show_num(x) } else { "null" }}"
+                            if !earlier { extra.push(",\"change_pp\":${if change_points(f, k) is .Some(x) { show_num(x) } else { "null" }}") }
+                        }
+                        steps.push("{\"action_id\":${js(s.event)},\"name\":${js(s.event)},\"custom_name\":${or_null(s.custom)},\"order\":$k,\"people\":[],\"count\":${s.people},\"type\":\"events\",\"average_conversion_time\":${if s.average is .Some(x) { show_num(x) } else { "null" }},\"median_conversion_time\":${if s.middle is .Some(x) { show_num(x) } else { "null" }},\"converted_people_url\":null$extra,\"dropped_people_url\":null${if f.part is .Some(p) { ",\"breakdown\":[${js(p)}],\"breakdown_value\":[${js(p)}]" } else { "" }}}")
+                    }
+                    let group = std.text.join(steps, ",")
+                    parts.push(if split { "[$group]" } else { group })
                 }
-                parts.push("[${std.text.join(steps, ",")}]")
             }
-            return if all.len() == 1 && all[0].part is .None { parts[0].clone() } else { "[${std.text.join(parts, ",")}]" }
+            return "[${std.text.join(parts, ",")}]"
         }
         .Retention { every, rows } => {
             let zone = Zone.of(if rows.len() > 0 { rows[0].start - 400 * DAY_MS } else { now }, now + 400 * DAY_MS)

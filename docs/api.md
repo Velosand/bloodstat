@@ -58,6 +58,25 @@ Set `"compareFilter": {"compare": true, "compare_to": "-4w"}` to move the start 
 
 Use a negative whole number with `M` (minutes), `h`, `d`, `w`, `m` (months), `q` or `y`. The start moves on the local calendar. Both ends must exist on the server's clock. For a day-based relative range ending now, hourly and minute charts include the whole final comparison day. Explicit ranges and rolling hours or minutes keep their original span. The [Trends page](tour.md#trends) turns a chosen start date into an offset in days.
 
+## Compare funnel steps
+
+For an ordered `FunnelsQuery`, set `compareFilter.compare` to `true`. Each period runs independently with the same steps, filters and conversion window. You can also use `compare_to` as for trends.
+
+```json
+{
+  "query": {
+    "kind": "FunnelsQuery",
+    "series": [{"kind": "EventsNode", "event": "enter"}, {"kind": "EventsNode", "event": "buy"}],
+    "dateRange": {"date_from": "2026-01-08", "date_to": "2026-01-14"},
+    "compareFilter": {"compare": true}
+  }
+}
+```
+
+The current steps come first, then the previous ones. Match them by `order` and `compare_label` (`current` or `previous`). With a breakdown, each group is a list of steps. Both periods have the same group order. Missing groups get zero counts. If a period exceeds `breakdown_limit`, raise the limit or narrow the filter so that different values do not get compared as Other.
+
+Bloodstat adds two fields to compared steps. `conversion_rate` is the percentage of people who started that period's funnel and reached this step. Current steps also have `change_pp`, the current rate minus the previous rate in percentage points. For example, 75% after 20% gives 55. A rate with no entrants and a change missing either rate are `null`. Comparisons require a finite range and the steps view.
+
 ## Addresses
 
 All of them start with `/api/projects/1/`.
@@ -97,7 +116,7 @@ In SQL, an error is `properties.$issue`. In the API that is the `fingerprint` of
 - **Not yet:** deleting one person. With `--keep`, everything older than some days is deleted.
 - **One of each:** one project, one key and one dashboard. The key reads and changes everything, and has no scopes.
 - **Less SQL:** there are no joins and no `WITH`.
-- **Fewer kinds of questions.** A `TrendsQuery` splits by one property and can compare with the time before. Comparisons for other kinds of questions are not supported. A `FunnelsQuery` counts steps in their order, and an `ExperimentQuery` compares funnels and means. What Bloodstat can't answer, it refuses with a reason.
+- **Fewer kinds of questions.** A `TrendsQuery` splits by one property and can compare with the time before. A `FunnelsQuery` counts and compares steps in their order. An `ExperimentQuery` compares funnels and means. What Bloodstat can't answer, it refuses with a reason.
 - **No list of test accounts.** `filterTestAccounts` leaves nobody out. Put such conditions in `properties`.
 - **Flags, cohorts, experiments and surveys** take the fields of PostHog's API, and refuse a name that isn't one of them. A typing mistake can't turn a flag on for everybody. [What isn't there](flags.md#things-to-know)
 - **Types of groups** get their number when an app first says something about one, so it can be another number than in PostHog.

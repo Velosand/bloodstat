@@ -17,6 +17,15 @@ orders = [
 ]
 fixture = [{'event': 'order', 'timestamp': '2024-' + t + 'Z', 'distinct_id': 'buyer', 'properties': {'store': store, 'amount': i}}
            for i, (t, store) in enumerate(orders)]
+# Two funnels with a shared store, one store unique to each period and one
+# purchase across the boundary that must not complete the previous funnel.
+for date, other, buyers in [('2024-02-26', 'closed', 1), ('2024-02-29', 'new', 3)]:
+    for i in range(4):
+        for step, name in enumerate(['enter', 'buy'] if i < buyers else ['enter']):
+            fixture.append({'event': name, 'timestamp': f'{date}T00:0{step}:00.000Z', 'distinct_id': f'customer{i}',
+                            'properties': {'store': 'shop' if i < 2 else other}})
+for date, name in [('2024-02-28T23:59:59.999Z', 'enter'), ('2024-02-29T00:00:00.000Z', 'buy')]:
+    fixture.append({'event': name, 'timestamp': date, 'distinct_id': 'late', 'properties': {'store': 'closed'}})
 open(D + '/e', 'w').write('\n'.join(map(json.dumps, ev + fixture))); subprocess.run([BIN, 'import', D + '/e', '--data', D + '/d'], env=env, capture_output=True)
 p = subprocess.Popen([BIN, '--data', D + '/d', '--port', str(PORT)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(.8)
 def ask(q, more=False):
@@ -126,6 +135,25 @@ compare({**orders_query, 'dateRange': {'date_from': '2024-03-31', 'date_to': '20
         orders_query['dateRange'], compare_to='-1m')
 compare({**orders_query, 'breakdownFilter': {'breakdown': 'store'}}, previous, compare_to='-3d')
 # funnels
+buy = {'kind': 'FunnelsQuery', 'series': [node('enter'), node('buy')], 'dateRange': orders_query['dateRange'],
+       'funnelsFilter': {'funnelWindowInterval': 30, 'funnelWindowIntervalUnit': 'minute'}}
+paired = {**buy, 'compareFilter': {'compare': True}}
+rows = ask(paired)
+check('ordinary funnel', ask({**buy, 'compareFilter': {'compare': False}}), ask(buy))
+check('paired steps', [{k: v for k, v in r.items() if k not in ('compare_label', 'conversion_rate', 'change_pp')} for r in rows],
+      ask(buy) + ask({**buy, 'dateRange': previous}))
+check('conversion from entry', [(r['compare_label'], r['count'], r['conversion_rate']) for r in rows],
+      [('current', 4, 100), ('current', 3, 75), ('previous', 5, 100), ('previous', 1, 20)])
+check('percentage points', [r['change_pp'] for r in rows[:2]], [0, 55])
+empty = ask({**paired, 'compareFilter': {'compare': True, 'compare_to': '-4w'}})
+check('no previous entrants', (empty[1]['change_pp'], empty[3]['conversion_rate'], empty[3]['count']), (None, None, 0))
+shop = ask({**paired, 'properties': [{'key': 'store', 'value': 'shop'}]})
+check('filtered conversion', shop[1]['change_pp'], 50)
+groups = ask({**paired, 'breakdownFilter': {'breakdown': 'store'}})
+names = [g[0]['breakdown_value'][0] for g in groups]
+check('paired by store', names, ['shop', 'new', 'closed'] * 2)
+check('absent groups', [(g[1]['count'], g[1].get('change_pp')) for g in groups],
+      [(2, 50), (1, None), (0, None), (1, None), (0, None), (0, None)])
 def furthest(events, steps, window):
     # What PostHog's funnel-udf/src/steps.rs does with steps in their order.
     ways = [None] * len(steps); best = []
@@ -192,7 +220,9 @@ T_, F_, R_ = {'kind': 'TrendsQuery', 'series': [node('view')]}, {'kind': 'Funnel
 no = [*({**T_, 'compareFilter': x} for x in [[], {'compare': 'yes'}, {'comapre': True}, {'compare': True, 'compare_to': '-0d'}]),
     *({**T_, 'compareFilter': {'compare': True, 'compare_to': offset}} for offset in [1, {}, '', '1w', '-1', '-2x', '-d', '--1d', '-100001d']),
     {**T_, 'dateRange': {'date_from': '2024-02-29', 'date_to': '2024-02-27'}, 'compareFilter': {'compare': True, 'compare_to': '-1d'}},
-    {**F_, 'compareFilter': {'compare': True}}, {**R_, 'compareFilter': {'compare': True}},
+    {**paired, 'funnelsFilter': {'funnelVizType': 'flow'}}, {**paired, 'dateRange': {'date_from': 'all'}},
+    {**paired, 'breakdownFilter': {'breakdown': 'store', 'breakdown_limit': 1}}, {**paired, 'compareFilter': {'compare': 1}},
+    {**R_, 'compareFilter': {'compare': True}},
     {**T_, 'dateRange': {'daysOfWeek': [1, 2]}}, {**T_, 'dateRange': {'excludeIncompletePeriods': True}}, {**T_, 'aggregation_group_type_index': 0}, {**T_, 'trendsFilter': {'display': 'BoxPlot'}}, {**T_, 'trendsFilter': {'formulas': ['A +']}}, {**T_, 'trendsFilter': {'formula': 'C'}}, {**T_, 'trendsFliter': {}}, {**T_, 'conversionGoal': {'actionId': 1}}, {**T_, 'interval': 'fortnight'}, {**T_, 'series': [node('view', math='weekly_active')]}, {**T_, 'series': [node('view', math='avg', math_property='$session_duration')]}, {**T_, 'breakdownFilter': {'breakdown': 'amount', 'breakdown_histogram_bin_count': 5}}, {**T_, 'breakdownFilter': {'breakdown': 'x', 'breakdown_type': 'session'}},
     *({**T_, 'dateRange': {'date_from': d}, 'compareFilter': {'compare': True, 'compare_to': '-1w'}} for d in ['2024-02-31', ' 2024-02-31', '2024/02/31']),
     *({**F_, 'funnelsFilter': x} for x in [{'exclusions': [{'event': 'add', 'funnelFromStep': 0, 'funnelToStep': 1}]}, {'funnelVizType': 'time_to_convert'}, {'funnelVizType': 'trends'}, {'funnelOrderType': 'strict'}, {'funnelAggregateByHogQL': 'properties.$session_id'}, {'funnelWindow': 5}]), {**F_, 'breakdownFilter': {'breakdown': 'browser'}, 'funnelsFilter': {'breakdownAttributionType': 'step', 'breakdownAttributionValue': 1}}, {**F_, 'series': [node('view'), node('pay', optionalInFunnel=True)]}, {**F_, 'series': [node('view', math='first_time_for_user'), node('pay')]},
